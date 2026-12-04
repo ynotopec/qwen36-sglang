@@ -150,9 +150,11 @@ try:
 except ValueError as error:
     sys.exit(f"ERROR: Invalid SGLANG_ARGS: {error}")
 
+managed_options = ("--host", "--port", "--api-key", "--admin-api-key", "--config")
 for arg in args:
-    if arg.split("=", 1)[0] in {"--host", "--port", "--api-key", "--admin-api-key"}:
-        sys.exit(f"ERROR: The wrapper manages {arg.split('=', 1)[0]}.")
+    option = arg.partition("=")[0]
+    if option.startswith("--") and any(flag.startswith(option) for flag in managed_options):
+        sys.exit(f"ERROR: The wrapper manages {option}.")
 
 for arg in args:
     sys.stdout.buffer.write(os.fsencode(arg) + b"\0")
@@ -169,17 +171,51 @@ fi
 
 ARGS+=( --host 0.0.0.0 --port "${HTTP_PORT}" )
 
+if [[ -n "${SGLANG_SECRETS_FILE:-}${API_KEY:-}${ADMIN_API_KEY:-}" ]]; then
+  credentials_dir="$(mktemp -d /dev/shm/qwen36-sglang.XXXXXXXX)"
+  trap 'rm -rf -- "${credentials_dir}"' EXIT
+
+  python3 - "${credentials_dir}" "${SGLANG_SECRETS_FILE:-}" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+credentials_file = sys.argv[2]
+os.umask(0o077)
+
+if credentials_file:
+    raw = Path(credentials_file).read_bytes().split(b"\0")
+    if len(raw) != 4 or raw[-1] or not raw[0] or not raw[1]:
+        sys.exit("ERROR: Invalid mounted credentials file.")
+    api_key, admin_api_key, hf_token = map(os.fsdecode, raw[:3])
+else:
+    api_key = os.environ.get("API_KEY", "")
+    admin_api_key = os.environ.get("ADMIN_API_KEY", "")
+    hf_token = os.environ.get("HF_TOKEN", "")
+
+# JSON is valid YAML and keeps credential values as strings.
+config = {
+    name: value
+    for name, value in (("api-key", api_key), ("admin-api-key", admin_api_key))
+    if value
+}
+(directory / "auth.yaml").write_text(json.dumps(config), encoding="utf-8")
+if hf_token:
+    (directory / "hf-token").write_text(hf_token, encoding="utf-8")
+PY
+
+  ARGS+=( --config "${credentials_dir}/auth.yaml" )
+  unset API_KEY ADMIN_API_KEY HF_TOKEN
+  if [[ -f "${credentials_dir}/hf-token" ]]; then
+    export HF_TOKEN_PATH="${credentials_dir}/hf-token"
+  fi
+fi
+
 echo "Launching SGLang:"
 printf ' %q' "${ARGS[@]}"
 echo
-
-if [[ -n "${API_KEY:-}" ]]; then
-  ARGS+=( --api-key "${API_KEY}" )
-fi
-
-if [[ -n "${ADMIN_API_KEY:-}" ]]; then
-  ARGS+=( --admin-api-key "${ADMIN_API_KEY}" )
-fi
 
 health_url="http://127.0.0.1:${HTTP_PORT}/health"
 monitor_interval="${HEALTHCHECK_MONITOR_INTERVAL:-15}"

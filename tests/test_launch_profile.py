@@ -27,9 +27,25 @@ class LaunchProfileTests(unittest.TestCase):
             executable.write_text(
                 f"#!{shutil.which('python3')}\n"
                 "import json, os, sys\n"
-                "if sys.argv[1:2] != ['rm']:\n"
-                "    with open(os.environ['CAPTURE'], 'w') as f:\n"
-                "        json.dump(sys.argv[1:], f)\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "capture = Path(os.environ['CAPTURE'])\n"
+                "command = Path(sys.argv[0]).name\n"
+                "if command == 'docker' and args[:2] == ['image', 'inspect']:\n"
+                "    print(os.environ.get('WRAPPER_IMAGE_INFO', 'sha256:wrapper-test 1'))\n"
+                "elif args[:1] == ['rm']:\n"
+                "    capture.with_suffix('.removed').touch()\n"
+                "else:\n"
+                "    capture.write_text(json.dumps(args))\n"
+                "    metadata = {name: os.environ.get(name) for name in "
+                "('API_KEY', 'ADMIN_API_KEY', 'HF_TOKEN')}\n"
+                "    if command == 'sglang' and '--config' in args:\n"
+                "        config = Path(args[args.index('--config') + 1])\n"
+                "        metadata['auth'] = json.loads(config.read_text())\n"
+                "        metadata['auth_mode'] = config.stat().st_mode & 0o777\n"
+                "        token = os.environ.get('HF_TOKEN_PATH')\n"
+                "        metadata['hf_token_file'] = Path(token).read_text() if token else None\n"
+                "    capture.with_suffix(f'.{command}.json').write_text(json.dumps(metadata))\n"
             )
             executable.chmod(0o755)
         self.capture = self.directory / "args.json"
@@ -52,12 +68,21 @@ class LaunchProfileTests(unittest.TestCase):
             if value == "-e":
                 name, setting = docker_args[index + 1].split("=", 1)
                 container_environment[name] = setting
-        result = subprocess.run(
-            ["bash", "entrypoint.sh"], cwd=self.project,
-            env=container_environment, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # Simulate the read-only bind mount by substituting the host file path.
+        target = container_environment["SGLANG_SECRETS_FILE"]
+        mount = next(arg for arg in docker_args if f",target={target},readonly" in arg)
+        self.credentials_file = Path(mount.split("source=", 1)[1].split(",target=", 1)[0])
+        container_environment["SGLANG_SECRETS_FILE"] = str(self.credentials_file)
+        log = self.directory / "entrypoint.log"
+        with log.open("w") as output:
+            result = subprocess.run(
+                ["bash", "entrypoint.sh"], cwd=self.project,
+                env=container_environment, stdout=output, stderr=subprocess.STDOUT, timeout=10,
+            )
+        self.launch_log = log.read_text()
+        self.assertEqual(result.returncode, 0, self.launch_log)
+        self.docker_metadata = json.loads(self.capture.with_suffix(".docker.json").read_text())
+        self.sglang_metadata = json.loads(self.capture.with_suffix(".sglang.json").read_text())
         return docker_args, json.loads(self.capture.read_text())
 
     def test_optional_profile_end_to_end(self):
@@ -131,8 +156,9 @@ class LaunchProfileTests(unittest.TestCase):
             "--speculative-num-steps", "3", "--speculative-eagle-topk", "1",
             "--speculative-num-draft-tokens", "4", "--reasoning-parser", "qwen4",
             "--tool-call-parser", "qwen4", "--host", "0.0.0.0", "--port", "30000",
-            "--api-key", "wrapper-test-only", "--admin-api-key", "admin-test-only",
+            "--config", args[-1],
         ])
+        self.assertEqual(self.sglang_metadata["auth"]["admin-api-key"], "admin-test-only")
 
     def test_cli_options_preserve_quoted_values(self):
         _, args = self.launch(
@@ -148,6 +174,10 @@ class LaunchProfileTests(unittest.TestCase):
             ("--model-path 'unclosed", "Invalid SGLANG_ARGS"),
             ("--model-path model --port=9000", "wrapper manages --port"),
             ("--model-path model --api-key override", "wrapper manages --api-key"),
+            ("--model-path model --api-ke override", "wrapper manages --api-ke"),
+            ("--model-path model --config other.yaml", "wrapper manages --config"),
+            ("--model-path model --admin-api-ke override", "wrapper manages --admin-api-ke"),
+            ("--model-path model --config=/tmp/user.yaml", "wrapper manages --config"),
             ("   ", "must contain a valid list"),
         ):
             with self.subTest(options=options):
@@ -160,6 +190,48 @@ class LaunchProfileTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertFalse(self.capture.exists())
 
+    def test_credentials_use_private_files_and_stay_out_of_argv_and_environment(self):
+        docker, args = self.launch("ADMIN_API_KEY='admin$! with spaces'\nHF_TOKEN=hf_test_only\n")
+        self.assertEqual(self.credentials_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.credentials_file.parent.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(any("target=/run/qwen36-sglang.secrets,readonly" in arg for arg in docker))
+        self.assertEqual(self.sglang_metadata["auth_mode"], 0o600)
+        self.assertEqual(self.sglang_metadata["auth"], {
+            "api-key": "wrapper-test-only",
+            "admin-api-key": "admin$! with spaces",
+        })
+        self.assertEqual(self.sglang_metadata["hf_token_file"], "hf_test_only")
+        for name in ("API_KEY", "ADMIN_API_KEY", "HF_TOKEN"):
+            self.assertIsNone(self.docker_metadata[name])
+            self.assertIsNone(self.sglang_metadata[name])
+            self.assertFalse(any(arg.startswith(f"{name}=") for arg in docker))
+        for value in ("wrapper-test-only", "admin$! with spaces", "hf_test_only"):
+            self.assertNotIn(value, " ".join(docker + args) + self.launch_log)
+        self.assertNotIn("--api-key", args)
+        self.assertNotIn("--admin-api-key", args)
+
+    def test_old_wrapper_image_is_rejected_before_removing_container(self):
+        (self.project / ".env").write_text("API_KEY=wrapper-test-only\n")
+        result = subprocess.run(
+            ["bash", "run.sh"], cwd=self.project,
+            env=dict(self.environment, WRAPPER_IMAGE_INFO="sha256:old-wrapper"),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("with ./install.sh", result.stderr)
+        self.assertFalse(self.capture.with_suffix(".removed").exists())
+        self.assertFalse(self.capture.exists())
+
+    def test_failed_credentials_mount_aborts_before_sglang(self):
+        result = subprocess.run(
+            ["bash", "entrypoint.sh"], cwd=self.project,
+            env=dict(self.environment, HTTP_PORT="8080", SGLANG_ARGS="--model-path model",
+                     SGLANG_SECRETS_FILE=str(self.directory / "missing")),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.capture.exists())
+
     def test_default_profile_does_not_enable_new_flags(self):
         docker, args = self.launch()
         self.assertEqual(args[args.index("--model-path") + 1], "nvidia/Qwen3.6-35B-A3B-NVFP4")
@@ -169,7 +241,9 @@ class LaunchProfileTests(unittest.TestCase):
         self.assertEqual(docker[docker.index("--gpus") + 1], "all")
         self.assertEqual(args[args.index("--max-running-requests") + 1], "8")
         self.assertEqual(args[args.index("--max-queued-requests") + 1], "12")
-        self.assertNotIn("--mount", docker)
+        self.assertEqual(self.sglang_metadata["auth"]["admin-api-key"], "wrapper-test-only")
+        self.assertIsNone(self.sglang_metadata["hf_token_file"])
+        self.assertNotIn("target=/app/ple", " ".join(docker))
 
     def test_disabled_ple_ignores_directory_and_backend(self):
         docker, args = self.launch(
@@ -179,7 +253,7 @@ class LaunchProfileTests(unittest.TestCase):
         )
         self.assertNotIn("--ple-offload-dir", args)
         self.assertNotIn("--ple-offload-backend", args)
-        self.assertNotIn("--mount", docker)
+        self.assertNotIn("target=/app/ple", " ".join(docker))
         self.assertIn("SGLANG_CACHE_DIR=/app/models/sglang", docker)
 
     def test_invalid_mount_is_rejected_before_docker(self):
