@@ -65,8 +65,46 @@ Optional:
 
 If you omit `HF_TOKEN`, Hugging Face may repeatedly print unauthenticated/rate-limit warnings during model download.
 
+### Credential files
+
+`run.sh` reads `API_KEY`, `ADMIN_API_KEY`, and `HF_TOKEN` from the existing
+settings and stores them in a private host file under
+`${XDG_STATE_HOME:-$HOME/.local/state}/qwen36-sglang`. The directory uses
+mode 0700 and each container's file uses mode 0600. The file stays in place
+across container restarts. Rerun `./run.sh` after changing the credentials.
+
+Docker mounts the file read-only. The entrypoint gives SGLang a private
+`--config` path and gives Hugging Face a token-file path. Rebuild the wrapper
+with `./install.sh` before using this version of `run.sh`.
+
+Older SGLang images may log their server configuration, including credentials.
+Use an upstream build that redacts keys if you rely on SGLang's startup logs.
+
 Hub downloads are stored under `${HOME}/.cache/huggingface/hub` and mounted as
 `/app/models/hub` in the container.
+
+### Pass SGLang CLI options directly
+
+Set `SGLANG_ARGS` in `.env` to replace the wrapper's generated SGLang model
+and tuning flags with the options that follow `sglang serve`. The string can
+span multiple lines. Use inner quotes around values containing spaces, for
+example `SGLANG_ARGS="--model-path '/app/models/My Model' --tp 1"`.
+An empty or unset value selects the existing variable-based profiles.
+
+Docker settings, runtime environment variables, port publishing, and the health
+watchdog still apply. The wrapper supplies the container bind address,
+`HTTP_PORT`, `API_KEY`, and `ADMIN_API_KEY`. Use `HOST` and `PUBLISH_PORT`
+to configure the published address and port. The wrapper reserves `--config`
+for its credentials file.
+
+To try the RadixArk Qwen4-35B-A3B NVFP4 command with TP=1 and NEXTN, uncomment
+the full `SGLANG_ARGS` block in [`.env.example`](.env.example). Set your
+private `API_KEY` and select a `BASE_IMAGE` that supports the model and its
+CLI options. Run `./install.sh` to rebuild the wrapper, then `./run.sh`.
+See the [Qwen4 cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4)
+for upstream image and hardware guidance.
+
+### Qwen3.8 DFlash profile
 
 To reproduce the RadixArk Qwen3.8 DFlash command entirely from `.env`, copy its
 profile from the end of `.env.example`, set `API_KEY`, then run `./run.sh` with

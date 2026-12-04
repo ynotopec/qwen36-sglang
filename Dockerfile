@@ -1,6 +1,8 @@
 ARG BASE_IMAGE=lmsysorg/sglang:latest-runtime
 FROM ${BASE_IMAGE}
 
+LABEL io.github.ynotopec.qwen36-sglang.file-secrets="1"
+
 ARG UPGRADE_TRANSFORMERS=0
 ARG UPGRADE_SGLANG=0
 ARG SGLANG_WHL_INDEX=https://docs.sglang.ai/whl/cu130/

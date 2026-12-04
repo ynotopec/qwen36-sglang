@@ -44,13 +44,15 @@ IP="${1:-${HOST:-0.0.0.0}}"
 : "${HTTP_PORT:=8080}"
 PORT="${2:-${PUBLISH_PORT:-${HTTP_PORT}}}"
 
-: "${MODEL_PATH:?MODEL_PATH must be set (via .env or .env.example).}"
-: "${SERVED_MODEL_NAME:?SERVED_MODEL_NAME must be set (via .env or .env.example).}"
-: "${TP_SIZE:?TP_SIZE must be set (via .env or .env.example).}"
-: "${MEM_FRACTION_STATIC:?MEM_FRACTION_STATIC must be set (via .env or .env.example).}"
-: "${CONTEXT_LENGTH:?CONTEXT_LENGTH must be set (via .env or .env.example).}"
-: "${MAX_RUNNING_REQUESTS:?MAX_RUNNING_REQUESTS must be set (via .env or .env.example).}"
-: "${MAX_QUEUED_REQUESTS:?MAX_QUEUED_REQUESTS must be set (via .env or .env.example).}"
+if [[ -z "${SGLANG_ARGS:-}" ]]; then
+  : "${MODEL_PATH:?MODEL_PATH must be set (via .env or .env.example).}"
+  : "${SERVED_MODEL_NAME:?SERVED_MODEL_NAME must be set (via .env or .env.example).}"
+  : "${TP_SIZE:?TP_SIZE must be set (via .env or .env.example).}"
+  : "${MEM_FRACTION_STATIC:?MEM_FRACTION_STATIC must be set (via .env or .env.example).}"
+  : "${CONTEXT_LENGTH:?CONTEXT_LENGTH must be set (via .env or .env.example).}"
+  : "${MAX_RUNNING_REQUESTS:?MAX_RUNNING_REQUESTS must be set (via .env or .env.example).}"
+  : "${MAX_QUEUED_REQUESTS:?MAX_QUEUED_REQUESTS must be set (via .env or .env.example).}"
+fi
 : "${SHM_SIZE:?SHM_SIZE must be set (via .env or .env.example).}"
 : "${GPU_DEVICE:?GPU_DEVICE must be set (via .env or .env.example).}"
 : "${RESTART_POLICY:?RESTART_POLICY must be set (via .env or .env.example).}"
@@ -61,6 +63,9 @@ if [[ -z "${API_KEY:-}" || "${API_KEY}" == "change-me" || "${API_KEY}" == "chang
   echo "ERROR: API_KEY must be set to a private, non-placeholder value in .env" >&2
   return 1 2>/dev/null || exit 1
 fi
+
+# Keep credentials out of the Docker client's environment as well as its argv.
+export -n API_KEY ADMIN_API_KEY HF_TOKEN
 
 if [[ -z "${HF_TOKEN:-}" ]]; then
   echo "WARNING: HF_TOKEN is not set; model downloads from the Hugging Face Hub may be rate-limited." >&2
@@ -89,6 +94,43 @@ if [[ "${PLE_OFFLOAD_EMBEDDING:-0}" == "1" && -n "${PLE_OFFLOAD_HOST_DIR:-}" ]];
   )
 fi
 
+if [[ ! "${CONTAINER_NAME}" =~ ^[[:alnum:]][[:alnum:]_.-]*$ ]]; then
+  echo "ERROR: Invalid Docker container name." >&2
+  return 1 2>/dev/null || exit 1
+fi
+
+# An older wrapper image would ignore the mounted credentials and start without auth.
+image_info="$(docker image inspect --format '{{ .Id }} {{ index .Config.Labels "io.github.ynotopec.qwen36-sglang.file-secrets" }}' "${IMAGE_NAME}" 2>/dev/null)" || image_info=""
+if [[ "${image_info}" != sha256:*" 1" ]]; then
+  echo "ERROR: Rebuild ${IMAGE_NAME} with ./install.sh before launching with file-based secrets." >&2
+  return 1 2>/dev/null || exit 1
+fi
+launch_image="${image_info% 1}"
+
+# Keep the mount source across Docker restarts and outside the build context.
+credentials_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/qwen36-sglang"
+if [[ "${credentials_dir}" != /* || "${credentials_dir}" == *,* || -L "${credentials_dir}" ]]; then
+  echo "ERROR: The credentials directory must be absolute, contain no commas, and not be a symlink." >&2
+  return 1 2>/dev/null || exit 1
+fi
+credentials_file="${credentials_dir}/${CONTAINER_NAME}.secrets"
+container_credentials_file="/run/qwen36-sglang.secrets"
+(
+  umask 077
+  mkdir -p -- "${credentials_dir}" &&
+    chmod 700 -- "${credentials_dir}" &&
+    credentials_tmp="$(mktemp "${credentials_dir}/.credentials.XXXXXXXX")" || exit 1
+  trap 'rm -f -- "${credentials_tmp}"' EXIT
+  printf '%s\0' "${API_KEY}" "${ADMIN_API_KEY:-${API_KEY}}" "${HF_TOKEN:-}" > "${credentials_tmp}" &&
+    mv -fT -- "${credentials_tmp}" "${credentials_file}"
+) || {
+  echo "ERROR: Could not write the credentials file." >&2
+  return 1 2>/dev/null || exit 1
+}
+DOCKER_OPTIONAL_MOUNT_ARGS+=(
+  --mount "type=bind,source=${credentials_file},target=${container_credentials_file},readonly"
+)
+
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
 DOCKER_TTY_ARGS=()
@@ -102,6 +144,9 @@ if [[ "${RESTART_POLICY}" != "no" ]]; then
 fi
 
 DOCKER_OPTIONAL_ENV_ARGS=()
+if [[ -n "${SGLANG_ARGS:-}" ]]; then
+  DOCKER_OPTIONAL_ENV_ARGS+=( -e "SGLANG_ARGS=${SGLANG_ARGS}" )
+fi
 for var_name in FP4_GEMM_BACKEND PAGE_SIZE MAX_MAMBA_CACHE_SIZE \
     PLE_OFFLOAD_EMBEDDING PLE_OFFLOAD_BACKEND PLE_OFFLOAD_DIR SGLANG_CACHE_DIR; do
   if [[ -n "${!var_name:-}" ]]; then
@@ -138,19 +183,19 @@ exec docker run "${DOCKER_RUN_CLEANUP_ARGS[@]}" "${DOCKER_TTY_ARGS[@]}" \
   "${gpu_args[@]}" \
   --shm-size "${SHM_SIZE}" \
   -p "${IP}:${PORT}:${HTTP_PORT}" \
-  -e MODEL_PATH="${MODEL_PATH}" \
-  -e SERVED_MODEL_NAME="${SERVED_MODEL_NAME}" \
-  -e TP_SIZE="${TP_SIZE}" \
-  -e MEM_FRACTION_STATIC="${MEM_FRACTION_STATIC}" \
-  -e CONTEXT_LENGTH="${CONTEXT_LENGTH}" \
-  -e MAX_RUNNING_REQUESTS="${MAX_RUNNING_REQUESTS}" \
-  -e MAX_QUEUED_REQUESTS="${MAX_QUEUED_REQUESTS}" \
+  -e MODEL_PATH="${MODEL_PATH:-}" \
+  -e SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-}" \
+  -e TP_SIZE="${TP_SIZE:-}" \
+  -e MEM_FRACTION_STATIC="${MEM_FRACTION_STATIC:-}" \
+  -e CONTEXT_LENGTH="${CONTEXT_LENGTH:-}" \
+  -e MAX_RUNNING_REQUESTS="${MAX_RUNNING_REQUESTS:-}" \
+  -e MAX_QUEUED_REQUESTS="${MAX_QUEUED_REQUESTS:-}" \
   -e USE_SGLANG_DEFAULTS="${USE_SGLANG_DEFAULTS:-0}" \
-  -e KV_CACHE_DTYPE="${KV_CACHE_DTYPE}" \
-  -e ENABLE_TOOLS="${ENABLE_TOOLS}" \
+  -e KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-}" \
+  -e ENABLE_TOOLS="${ENABLE_TOOLS:-}" \
   -e REASONING_PARSER="${REASONING_PARSER:-qwen3}" \
   -e TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-qwen3_coder}" \
-  -e ENABLE_MTP="${ENABLE_MTP}" \
+  -e ENABLE_MTP="${ENABLE_MTP:-}" \
   -e LANGUAGE_MODEL_ONLY="${LANGUAGE_MODEL_ONLY:-0}" \
   -e ENABLE_SLEEP_ON_IDLE="${ENABLE_SLEEP_ON_IDLE:-0}" \
   -e TRUST_REMOTE_CODE="${TRUST_REMOTE_CODE:-0}" \
@@ -165,18 +210,16 @@ exec docker run "${DOCKER_RUN_CLEANUP_ARGS[@]}" "${DOCKER_TTY_ARGS[@]}" \
   -e SPECULATIVE_EAGLE_TOPK="${SPECULATIVE_EAGLE_TOPK:-1}" \
   -e SPECULATIVE_NUM_DRAFT_TOKENS="${SPECULATIVE_NUM_DRAFT_TOKENS:-4}" \
   "${DOCKER_OPTIONAL_ENV_ARGS[@]}" \
-  -e SGLANG_ENABLE_SPEC_V2="${SGLANG_ENABLE_SPEC_V2}" \
+  -e SGLANG_ENABLE_SPEC_V2="${SGLANG_ENABLE_SPEC_V2:-}" \
   -e ENABLE_MAMBA_RADIX_CACHE="${ENABLE_MAMBA_RADIX_CACHE:-1}" \
-  -e MAMBA_RADIX_CACHE_STRATEGY="${MAMBA_RADIX_CACHE_STRATEGY}" \
+  -e MAMBA_RADIX_CACHE_STRATEGY="${MAMBA_RADIX_CACHE_STRATEGY:-}" \
   -e MAMBA_SSM_DTYPE="${MAMBA_SSM_DTYPE:-}" \
   -e MOE_RUNNER_BACKEND="${MOE_RUNNER_BACKEND:-flashinfer_cutlass}" \
-  -e API_KEY="${API_KEY}" \
-  -e ADMIN_API_KEY="${ADMIN_API_KEY:-${API_KEY}}" \
+  -e SGLANG_SECRETS_FILE="${container_credentials_file}" \
   -e HTTP_PORT="${HTTP_PORT}" \
-  -e HF_TOKEN="${HF_TOKEN:-}" \
   -e HF_HOME="/app/models" \
   -e HF_HUB_CACHE="/app/models/hub" \
   -e TRANSFORMERS_CACHE="/app/models/hub" \
   -v "${HF_HOME}:/app/models" \
   "${DOCKER_OPTIONAL_MOUNT_ARGS[@]}" \
-  "${IMAGE_NAME}"
+  "${launch_image}"
