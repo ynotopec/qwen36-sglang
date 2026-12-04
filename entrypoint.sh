@@ -1,98 +1,177 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-effective_chunked_prefill_size="${CHUNKED_PREFILL_SIZE:-}"
+ARGS=(sglang serve)
 
-ARGS=(
-  sglang serve
-  --host 0.0.0.0
-  --port "${HTTP_PORT}"
-  --model-path "${MODEL_PATH}"
-  --served-model-name "${SERVED_MODEL_NAME}"
-  --tp-size "${TP_SIZE}"
-  --mem-fraction-static "${MEM_FRACTION_STATIC}"
-  --reasoning-parser "${REASONING_PARSER:-qwen3}"
-)
-
-if [[ "${USE_SGLANG_DEFAULTS:-0}" != "1" ]]; then
+build_profile_args() {
   ARGS+=(
-    --context-length "${CONTEXT_LENGTH}"
-    --sampling-defaults model
+    --model-path "${MODEL_PATH}"
+    --served-model-name "${SERVED_MODEL_NAME}"
+    --tp-size "${TP_SIZE}"
+    --mem-fraction-static "${MEM_FRACTION_STATIC}"
+    --reasoning-parser "${REASONING_PARSER:-qwen3}"
   )
-  if [[ "${MAX_RUNNING_REQUESTS}" != auto ]]; then
-    ARGS+=( --max-running-requests "${MAX_RUNNING_REQUESTS}" )
+
+  if [[ "${USE_SGLANG_DEFAULTS:-0}" != "1" ]]; then
+    ARGS+=(
+      --context-length "${CONTEXT_LENGTH}"
+      --sampling-defaults model
+    )
+    if [[ "${MAX_RUNNING_REQUESTS}" != auto ]]; then
+      ARGS+=( --max-running-requests "${MAX_RUNNING_REQUESTS}" )
+    fi
+    if [[ "${MAX_QUEUED_REQUESTS}" != auto ]]; then
+      ARGS+=( --max-queued-requests "${MAX_QUEUED_REQUESTS}" )
+    fi
   fi
-  if [[ "${MAX_QUEUED_REQUESTS}" != auto ]]; then
-    ARGS+=( --max-queued-requests "${MAX_QUEUED_REQUESTS}" )
+
+  if [[ "${TRUST_REMOTE_CODE:-0}" == "1" ]]; then
+    ARGS+=( --trust-remote-code )
   fi
-fi
 
-if [[ "${TRUST_REMOTE_CODE:-0}" == "1" ]]; then
-  ARGS+=( --trust-remote-code )
-fi
-
-if [[ -n "${ATTENTION_BACKEND:-}" ]]; then
-  ARGS+=( --attention-backend "${ATTENTION_BACKEND}" )
-fi
-
-if [[ "${DISABLE_PREFILL_CUDA_GRAPH:-0}" == "1" ]]; then
-  ARGS+=( --disable-prefill-cuda-graph )
-fi
-
-if [[ -n "${MAMBA_FULL_MEMORY_RATIO:-}" ]]; then
-  ARGS+=( --mamba-full-memory-ratio "${MAMBA_FULL_MEMORY_RATIO}" )
-fi
-
-if [[ -n "${effective_chunked_prefill_size}" ]]; then
-  ARGS+=( --chunked-prefill-size "${effective_chunked_prefill_size}" )
-fi
-
-if [[ -n "${MAX_PREFILL_TOKENS:-}" ]]; then
-  ARGS+=( --max-prefill-tokens "${MAX_PREFILL_TOKENS}" )
-fi
-
-if [[ -n "${FP4_GEMM_BACKEND:-}" ]]; then
-  ARGS+=( --fp4-gemm-backend "${FP4_GEMM_BACKEND}" )
-fi
-
-if [[ -n "${PAGE_SIZE:-}" ]]; then
-  ARGS+=( --page-size "${PAGE_SIZE}" )
-fi
-
-if [[ -n "${MAX_MAMBA_CACHE_SIZE:-}" ]]; then
-  ARGS+=( --max-mamba-cache-size "${MAX_MAMBA_CACHE_SIZE}" )
-fi
-
-if [[ "${PLE_OFFLOAD_EMBEDDING:-0}" == "1" ]]; then
-  ARGS+=( --ple-offload-embedding )
-  if [[ -n "${PLE_OFFLOAD_BACKEND:-}" ]]; then
-    ARGS+=( --ple-offload-backend "${PLE_OFFLOAD_BACKEND}" )
+  if [[ -n "${ATTENTION_BACKEND:-}" ]]; then
+    ARGS+=( --attention-backend "${ATTENTION_BACKEND}" )
   fi
-  if [[ -n "${PLE_OFFLOAD_DIR:-}" ]]; then
-    ARGS+=( --ple-offload-dir "${PLE_OFFLOAD_DIR}" )
+
+  if [[ "${DISABLE_PREFILL_CUDA_GRAPH:-0}" == "1" ]]; then
+    ARGS+=( --disable-prefill-cuda-graph )
   fi
+
+  if [[ -n "${MAMBA_FULL_MEMORY_RATIO:-}" ]]; then
+    ARGS+=( --mamba-full-memory-ratio "${MAMBA_FULL_MEMORY_RATIO}" )
+  fi
+
+  if [[ -n "${CHUNKED_PREFILL_SIZE:-}" ]]; then
+    ARGS+=( --chunked-prefill-size "${CHUNKED_PREFILL_SIZE:-}" )
+  fi
+
+  if [[ -n "${MAX_PREFILL_TOKENS:-}" ]]; then
+    ARGS+=( --max-prefill-tokens "${MAX_PREFILL_TOKENS}" )
+  fi
+
+  if [[ -n "${FP4_GEMM_BACKEND:-}" ]]; then
+    ARGS+=( --fp4-gemm-backend "${FP4_GEMM_BACKEND}" )
+  fi
+
+  if [[ -n "${PAGE_SIZE:-}" ]]; then
+    ARGS+=( --page-size "${PAGE_SIZE}" )
+  fi
+
+  if [[ -n "${MAX_MAMBA_CACHE_SIZE:-}" ]]; then
+    ARGS+=( --max-mamba-cache-size "${MAX_MAMBA_CACHE_SIZE}" )
+  fi
+
+  if [[ "${PLE_OFFLOAD_EMBEDDING:-0}" == "1" ]]; then
+    ARGS+=( --ple-offload-embedding )
+    if [[ -n "${PLE_OFFLOAD_BACKEND:-}" ]]; then
+      ARGS+=( --ple-offload-backend "${PLE_OFFLOAD_BACKEND}" )
+    fi
+    if [[ -n "${PLE_OFFLOAD_DIR:-}" ]]; then
+      ARGS+=( --ple-offload-dir "${PLE_OFFLOAD_DIR}" )
+    fi
+  fi
+
+  if [[ "${ENABLE_SLEEP_ON_IDLE:-0}" == "1" ]]; then
+    ARGS+=( --sleep-on-idle )
+  fi
+
+  if [[ -n "${KV_CACHE_DTYPE:-}" ]]; then
+    case "${KV_CACHE_DTYPE}" in
+      fp8)
+        echo "KV_CACHE_DTYPE=fp8 is not a valid SGLang CLI value; using fp8_e4m3." >&2
+        ARGS+=( --kv-cache-dtype fp8_e4m3 )
+        ;;
+      auto|fp8_e5m2|fp8_e4m3|bf16|bfloat16|fp4_e2m1)
+        ARGS+=( --kv-cache-dtype "${KV_CACHE_DTYPE}" )
+        ;;
+      *)
+        echo "ERROR: Unsupported KV_CACHE_DTYPE='${KV_CACHE_DTYPE}'." >&2
+        echo "Supported values: auto, fp8_e5m2, fp8_e4m3, bf16, bfloat16, fp4_e2m1." >&2
+        exit 2
+        ;;
+    esac
+  fi
+
+  if [[ "${ENABLE_TOOLS:-1}" == "1" ]]; then
+    ARGS+=( --tool-call-parser "${TOOL_CALL_PARSER:-qwen3_coder}" )
+    if [[ -n "${TOOL_SERVER:-}" ]]; then
+      ARGS+=( --tool-server "${TOOL_SERVER}" )
+    fi
+  fi
+
+  if [[ "${ENABLE_MTP:-1}" == "1" ]]; then
+    ARGS+=(
+      --speculative-algo "${SPECULATIVE_ALGORITHM:-NEXTN}"
+      --speculative-num-draft-tokens "${SPECULATIVE_NUM_DRAFT_TOKENS:-4}"
+    )
+    if [[ "${ENABLE_MAMBA_RADIX_CACHE:-1}" == "1" ]]; then
+      ARGS+=( --mamba-radix-cache-strategy "${MAMBA_RADIX_CACHE_STRATEGY:-extra_buffer}" )
+    fi
+    if [[ "${SPECULATIVE_ALGORITHM:-NEXTN}" != "DFLASH" ]]; then
+      ARGS+=(
+        --speculative-num-steps "${SPECULATIVE_NUM_STEPS:-3}"
+        --speculative-eagle-topk "${SPECULATIVE_EAGLE_TOPK:-1}"
+      )
+    fi
+    if [[ -n "${SPECULATIVE_DRAFT_MODEL_PATH:-}" ]]; then
+      ARGS+=( --speculative-draft-model-path "${SPECULATIVE_DRAFT_MODEL_PATH}" )
+    fi
+    if [[ -n "${SPECULATIVE_DRAFT_MODEL_QUANTIZATION:-}" ]]; then
+      ARGS+=( --speculative-draft-model-quantization "${SPECULATIVE_DRAFT_MODEL_QUANTIZATION}" )
+    fi
+  fi
+
+  if [[ "${LANGUAGE_MODEL_ONLY:-0}" == "1" ]]; then
+    ARGS+=( --language-model-only )
+  fi
+
+  if [[ -n "${MAMBA_SSM_DTYPE:-}" ]]; then
+    ARGS+=( --mamba-ssm-dtype "${MAMBA_SSM_DTYPE}" )
+  fi
+
+  if [[ "${ENABLE_MIXED_CHUNK:-0}" == "1" ]]; then
+    ARGS+=( --enable-mixed-chunk )
+  fi
+
+  if [[ -n "${MOE_RUNNER_BACKEND:-}" ]]; then
+    ARGS+=( --moe-runner-backend "${MOE_RUNNER_BACKEND}" )
+  fi
+}
+
+if [[ -n "${SGLANG_ARGS:-}" ]]; then
+  # NUL delimiters preserve quoted empty values and whitespace in individual arguments.
+  mapfile -d '' -t custom_args < <(python3 - "${SGLANG_ARGS}" <<'PY'
+import os
+import shlex
+import sys
+
+try:
+    args = shlex.split(sys.argv[1])
+except ValueError as error:
+    sys.exit(f"ERROR: Invalid SGLANG_ARGS: {error}")
+
+for arg in args:
+    if arg.split("=", 1)[0] in {"--host", "--port", "--api-key", "--admin-api-key"}:
+        sys.exit(f"ERROR: The wrapper manages {arg.split('=', 1)[0]}.")
+
+for arg in args:
+    sys.stdout.buffer.write(os.fsencode(arg) + b"\0")
+PY
+  )
+  if (( ${#custom_args[@]} == 0 )); then
+    echo "ERROR: SGLANG_ARGS must contain a valid list of SGLang options." >&2
+    exit 2
+  fi
+  ARGS+=("${custom_args[@]}")
+else
+  build_profile_args
 fi
 
-if [[ "${ENABLE_SLEEP_ON_IDLE:-0}" == "1" ]]; then
-  ARGS+=( --sleep-on-idle )
-fi
+ARGS+=( --host 0.0.0.0 --port "${HTTP_PORT}" )
 
-if [[ -n "${KV_CACHE_DTYPE:-}" ]]; then
-  case "${KV_CACHE_DTYPE}" in
-    fp8)
-      echo "KV_CACHE_DTYPE=fp8 is not a valid SGLang CLI value; using fp8_e4m3." >&2
-      ARGS+=( --kv-cache-dtype fp8_e4m3 )
-      ;;
-    auto|fp8_e5m2|fp8_e4m3|bf16|bfloat16|fp4_e2m1)
-      ARGS+=( --kv-cache-dtype "${KV_CACHE_DTYPE}" )
-      ;;
-    *)
-      echo "ERROR: Unsupported KV_CACHE_DTYPE='${KV_CACHE_DTYPE}'." >&2
-      echo "Supported values: auto, fp8_e5m2, fp8_e4m3, bf16, bfloat16, fp4_e2m1." >&2
-      exit 2
-      ;;
-  esac
-fi
+echo "Launching SGLang:"
+printf ' %q' "${ARGS[@]}"
+echo
 
 if [[ -n "${API_KEY:-}" ]]; then
   ARGS+=( --api-key "${API_KEY}" )
@@ -101,55 +180,6 @@ fi
 if [[ -n "${ADMIN_API_KEY:-}" ]]; then
   ARGS+=( --admin-api-key "${ADMIN_API_KEY}" )
 fi
-
-if [[ "${ENABLE_TOOLS:-1}" == "1" ]]; then
-  ARGS+=( --tool-call-parser "${TOOL_CALL_PARSER:-qwen3_coder}" )
-  if [[ -n "${TOOL_SERVER:-}" ]]; then
-    ARGS+=( --tool-server "${TOOL_SERVER}" )
-  fi
-fi
-
-if [[ "${ENABLE_MTP:-1}" == "1" ]]; then
-  ARGS+=(
-    --speculative-algo "${SPECULATIVE_ALGORITHM:-NEXTN}"
-    --speculative-num-draft-tokens "${SPECULATIVE_NUM_DRAFT_TOKENS:-4}"
-  )
-  if [[ "${ENABLE_MAMBA_RADIX_CACHE:-1}" == "1" ]]; then
-    ARGS+=( --mamba-radix-cache-strategy "${MAMBA_RADIX_CACHE_STRATEGY:-extra_buffer}" )
-  fi
-  if [[ "${SPECULATIVE_ALGORITHM:-NEXTN}" != "DFLASH" ]]; then
-    ARGS+=(
-      --speculative-num-steps "${SPECULATIVE_NUM_STEPS:-3}"
-      --speculative-eagle-topk "${SPECULATIVE_EAGLE_TOPK:-1}"
-    )
-  fi
-  if [[ -n "${SPECULATIVE_DRAFT_MODEL_PATH:-}" ]]; then
-    ARGS+=( --speculative-draft-model-path "${SPECULATIVE_DRAFT_MODEL_PATH}" )
-  fi
-  if [[ -n "${SPECULATIVE_DRAFT_MODEL_QUANTIZATION:-}" ]]; then
-    ARGS+=( --speculative-draft-model-quantization "${SPECULATIVE_DRAFT_MODEL_QUANTIZATION}" )
-  fi
-fi
-
-if [[ "${LANGUAGE_MODEL_ONLY:-0}" == "1" ]]; then
-  ARGS+=( --language-model-only )
-fi
-
-if [[ -n "${MAMBA_SSM_DTYPE:-}" ]]; then
-  ARGS+=( --mamba-ssm-dtype "${MAMBA_SSM_DTYPE}" )
-fi
-
-if [[ "${ENABLE_MIXED_CHUNK:-0}" == "1" ]]; then
-  ARGS+=( --enable-mixed-chunk )
-fi
-
-if [[ -n "${MOE_RUNNER_BACKEND:-}" ]]; then
-  ARGS+=( --moe-runner-backend "${MOE_RUNNER_BACKEND}" )
-fi
-
-echo "Launching SGLang:"
-printf ' %q' "${ARGS[@]}"
-echo
 
 health_url="http://127.0.0.1:${HTTP_PORT}/health"
 monitor_interval="${HEALTHCHECK_MONITOR_INTERVAL:-15}"

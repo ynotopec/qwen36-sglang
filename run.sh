@@ -44,13 +44,15 @@ IP="${1:-${HOST:-0.0.0.0}}"
 : "${HTTP_PORT:=8080}"
 PORT="${2:-${PUBLISH_PORT:-${HTTP_PORT}}}"
 
-: "${MODEL_PATH:?MODEL_PATH must be set (via .env or .env.example).}"
-: "${SERVED_MODEL_NAME:?SERVED_MODEL_NAME must be set (via .env or .env.example).}"
-: "${TP_SIZE:?TP_SIZE must be set (via .env or .env.example).}"
-: "${MEM_FRACTION_STATIC:?MEM_FRACTION_STATIC must be set (via .env or .env.example).}"
-: "${CONTEXT_LENGTH:?CONTEXT_LENGTH must be set (via .env or .env.example).}"
-: "${MAX_RUNNING_REQUESTS:?MAX_RUNNING_REQUESTS must be set (via .env or .env.example).}"
-: "${MAX_QUEUED_REQUESTS:?MAX_QUEUED_REQUESTS must be set (via .env or .env.example).}"
+if [[ -z "${SGLANG_ARGS:-}" ]]; then
+  : "${MODEL_PATH:?MODEL_PATH must be set (via .env or .env.example).}"
+  : "${SERVED_MODEL_NAME:?SERVED_MODEL_NAME must be set (via .env or .env.example).}"
+  : "${TP_SIZE:?TP_SIZE must be set (via .env or .env.example).}"
+  : "${MEM_FRACTION_STATIC:?MEM_FRACTION_STATIC must be set (via .env or .env.example).}"
+  : "${CONTEXT_LENGTH:?CONTEXT_LENGTH must be set (via .env or .env.example).}"
+  : "${MAX_RUNNING_REQUESTS:?MAX_RUNNING_REQUESTS must be set (via .env or .env.example).}"
+  : "${MAX_QUEUED_REQUESTS:?MAX_QUEUED_REQUESTS must be set (via .env or .env.example).}"
+fi
 : "${SHM_SIZE:?SHM_SIZE must be set (via .env or .env.example).}"
 : "${GPU_DEVICE:?GPU_DEVICE must be set (via .env or .env.example).}"
 : "${RESTART_POLICY:?RESTART_POLICY must be set (via .env or .env.example).}"
@@ -102,6 +104,9 @@ if [[ "${RESTART_POLICY}" != "no" ]]; then
 fi
 
 DOCKER_OPTIONAL_ENV_ARGS=()
+if [[ -n "${SGLANG_ARGS:-}" ]]; then
+  DOCKER_OPTIONAL_ENV_ARGS+=( -e "SGLANG_ARGS=${SGLANG_ARGS}" )
+fi
 for var_name in FP4_GEMM_BACKEND PAGE_SIZE MAX_MAMBA_CACHE_SIZE \
     PLE_OFFLOAD_EMBEDDING PLE_OFFLOAD_BACKEND PLE_OFFLOAD_DIR SGLANG_CACHE_DIR; do
   if [[ -n "${!var_name:-}" ]]; then
@@ -138,19 +143,19 @@ exec docker run "${DOCKER_RUN_CLEANUP_ARGS[@]}" "${DOCKER_TTY_ARGS[@]}" \
   "${gpu_args[@]}" \
   --shm-size "${SHM_SIZE}" \
   -p "${IP}:${PORT}:${HTTP_PORT}" \
-  -e MODEL_PATH="${MODEL_PATH}" \
-  -e SERVED_MODEL_NAME="${SERVED_MODEL_NAME}" \
-  -e TP_SIZE="${TP_SIZE}" \
-  -e MEM_FRACTION_STATIC="${MEM_FRACTION_STATIC}" \
-  -e CONTEXT_LENGTH="${CONTEXT_LENGTH}" \
-  -e MAX_RUNNING_REQUESTS="${MAX_RUNNING_REQUESTS}" \
-  -e MAX_QUEUED_REQUESTS="${MAX_QUEUED_REQUESTS}" \
+  -e MODEL_PATH="${MODEL_PATH:-}" \
+  -e SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-}" \
+  -e TP_SIZE="${TP_SIZE:-}" \
+  -e MEM_FRACTION_STATIC="${MEM_FRACTION_STATIC:-}" \
+  -e CONTEXT_LENGTH="${CONTEXT_LENGTH:-}" \
+  -e MAX_RUNNING_REQUESTS="${MAX_RUNNING_REQUESTS:-}" \
+  -e MAX_QUEUED_REQUESTS="${MAX_QUEUED_REQUESTS:-}" \
   -e USE_SGLANG_DEFAULTS="${USE_SGLANG_DEFAULTS:-0}" \
-  -e KV_CACHE_DTYPE="${KV_CACHE_DTYPE}" \
-  -e ENABLE_TOOLS="${ENABLE_TOOLS}" \
+  -e KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-}" \
+  -e ENABLE_TOOLS="${ENABLE_TOOLS:-}" \
   -e REASONING_PARSER="${REASONING_PARSER:-qwen3}" \
   -e TOOL_CALL_PARSER="${TOOL_CALL_PARSER:-qwen3_coder}" \
-  -e ENABLE_MTP="${ENABLE_MTP}" \
+  -e ENABLE_MTP="${ENABLE_MTP:-}" \
   -e LANGUAGE_MODEL_ONLY="${LANGUAGE_MODEL_ONLY:-0}" \
   -e ENABLE_SLEEP_ON_IDLE="${ENABLE_SLEEP_ON_IDLE:-0}" \
   -e TRUST_REMOTE_CODE="${TRUST_REMOTE_CODE:-0}" \
@@ -165,9 +170,9 @@ exec docker run "${DOCKER_RUN_CLEANUP_ARGS[@]}" "${DOCKER_TTY_ARGS[@]}" \
   -e SPECULATIVE_EAGLE_TOPK="${SPECULATIVE_EAGLE_TOPK:-1}" \
   -e SPECULATIVE_NUM_DRAFT_TOKENS="${SPECULATIVE_NUM_DRAFT_TOKENS:-4}" \
   "${DOCKER_OPTIONAL_ENV_ARGS[@]}" \
-  -e SGLANG_ENABLE_SPEC_V2="${SGLANG_ENABLE_SPEC_V2}" \
+  -e SGLANG_ENABLE_SPEC_V2="${SGLANG_ENABLE_SPEC_V2:-}" \
   -e ENABLE_MAMBA_RADIX_CACHE="${ENABLE_MAMBA_RADIX_CACHE:-1}" \
-  -e MAMBA_RADIX_CACHE_STRATEGY="${MAMBA_RADIX_CACHE_STRATEGY}" \
+  -e MAMBA_RADIX_CACHE_STRATEGY="${MAMBA_RADIX_CACHE_STRATEGY:-}" \
   -e MAMBA_SSM_DTYPE="${MAMBA_SSM_DTYPE:-}" \
   -e MOE_RUNNER_BACKEND="${MOE_RUNNER_BACKEND:-flashinfer_cutlass}" \
   -e API_KEY="${API_KEY}" \

@@ -68,6 +68,28 @@ If you omit `HF_TOKEN`, Hugging Face may repeatedly print unauthenticated/rate-l
 Hub downloads are stored under `${HOME}/.cache/huggingface/hub` and mounted as
 `/app/models/hub` in the container.
 
+### Pass SGLang CLI options directly
+
+Set `SGLANG_ARGS` in `.env` to replace the wrapper's generated SGLang model
+and tuning flags with the options that follow `sglang serve`. The string can
+span multiple lines. Use inner quotes around values containing spaces, for
+example `SGLANG_ARGS="--model-path '/app/models/My Model' --tp 1"`.
+An empty or unset value selects the existing variable-based profiles.
+
+Docker settings, runtime environment variables, port publishing, and the health
+watchdog still apply. The wrapper supplies the container bind address,
+`HTTP_PORT`, `API_KEY`, and `ADMIN_API_KEY`. Use `HOST` and `PUBLISH_PORT`
+to configure the published address and port.
+
+To try the RadixArk Qwen4-35B-A3B NVFP4 command with TP=1 and NEXTN, uncomment
+the full `SGLANG_ARGS` block in [`.env.example`](.env.example). Set your
+private `API_KEY` and select a `BASE_IMAGE` that supports the model and its
+CLI options. Run `./install.sh` to rebuild the wrapper, then `./run.sh`.
+See the [Qwen4 cookbook](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4)
+for upstream image and hardware guidance.
+
+### Qwen3.8 DFlash profile
+
 To reproduce the RadixArk Qwen3.8 DFlash command entirely from `.env`, copy its
 profile from the end of `.env.example`, set `API_KEY`, then run `./run.sh` with
 no positional arguments:

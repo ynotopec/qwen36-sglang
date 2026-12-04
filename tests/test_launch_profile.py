@@ -110,6 +110,56 @@ class LaunchProfileTests(unittest.TestCase):
         self.assertNotIn("--max-running-requests", args)
         self.assertNotIn("--max-queued-requests", args)
 
+    def test_qwen4_cli_profile_end_to_end(self):
+        example = (ROOT / ".env.example").read_text()
+        block = example.split('# SGLANG_ARGS="\n', 1)[1].split('\n# "\n', 1)[0]
+        profile = 'SGLANG_ARGS="\n' + "\n".join(
+            line.removeprefix("# ") for line in block.splitlines()
+        ) + '\n"\n'
+        docker, args = self.launch(
+            profile + "HTTP_PORT=30000\nPUBLISH_PORT=31000\nADMIN_API_KEY=admin-test-only\n"
+            "MODEL_PATH=legacy-model\nKV_CACHE_DTYPE=legacy-value\n"
+        )
+        self.assertIn("0.0.0.0:31000:30000", docker)
+        self.assertEqual(args, [
+            "serve", "--model-path", "RadixArk/Qwen4-35B-A3B-NVFP4",
+            "--trust-remote-code", "--tp", "1", "--no-ple-offload-embedding",
+            "--mem-fraction-static", "0.65", "--qsa-indexer-dtype", "fp8_e4m3",
+            "--linear-attn-prefill-backend", "flashinfer",
+            "--linear-attn-decode-backend", "flashinfer",
+            "--mamba-ssm-dtype", "bfloat16", "--speculative-algorithm", "NEXTN",
+            "--speculative-num-steps", "3", "--speculative-eagle-topk", "1",
+            "--speculative-num-draft-tokens", "4", "--reasoning-parser", "qwen4",
+            "--tool-call-parser", "qwen4", "--host", "0.0.0.0", "--port", "30000",
+            "--api-key", "wrapper-test-only", "--admin-api-key", "admin-test-only",
+        ])
+
+    def test_cli_options_preserve_quoted_values(self):
+        _, args = self.launch(
+            'SGLANG_ARGS="--model-path \'/app/models/My Model\' ' + "\\\n"
+            '  --served-model-name \'custom *\'"\n'
+        )
+        self.assertEqual(args[1:5], [
+            "--model-path", "/app/models/My Model", "--served-model-name", "custom *",
+        ])
+
+    def test_invalid_cli_options_abort_before_sglang(self):
+        for options, message in (
+            ("--model-path 'unclosed", "Invalid SGLANG_ARGS"),
+            ("--model-path model --port=9000", "wrapper manages --port"),
+            ("--model-path model --api-key override", "wrapper manages --api-key"),
+            ("   ", "must contain a valid list"),
+        ):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    ["bash", "entrypoint.sh"], cwd=self.project,
+                    env=dict(self.environment, HTTP_PORT="8080", SGLANG_ARGS=options),
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.capture.exists())
+
     def test_default_profile_does_not_enable_new_flags(self):
         docker, args = self.launch()
         self.assertEqual(args[args.index("--model-path") + 1], "nvidia/Qwen3.6-35B-A3B-NVFP4")
