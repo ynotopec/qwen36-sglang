@@ -127,7 +127,7 @@ class LaunchProfileTests(unittest.TestCase):
         self.assertNotIn("--gpus", docker)
         self.assertIn("127.0.0.1:30000:30000", docker)
         for flag, value in {
-            "--served-model-name": "custom", "--context-length": "262144",
+            "--served-model-name": "ai-core", "--context-length": "262144",
             "--speculative-algo": "DFLASH", "--speculative-num-draft-tokens": "8",
             "--mamba-full-memory-ratio": "1.86", "--tool-call-parser": "qwen3_coder",
         }.items():
