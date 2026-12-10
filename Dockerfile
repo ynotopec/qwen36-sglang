@@ -22,7 +22,7 @@ RUN if [ "${UPGRADE_SGLANG}" = "1" ]; then \
     fi
 
 ENV MODEL_PATH="nvidia/Qwen3.6-35B-A3B-NVFP4" \
-    SERVED_MODEL_NAME="qwen3.6" \
+    SERVED_MODEL_NAME="ai-core" \
     TP_SIZE="1" \
     MEM_FRACTION_STATIC="0.5" \
     CONTEXT_LENGTH="262144" \

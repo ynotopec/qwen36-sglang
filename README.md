@@ -114,7 +114,7 @@ no positional arguments:
 API_KEY=replace-with-a-private-token
 BASE_IMAGE=lmsysorg/sglang:dev-cu13
 MODEL_PATH=RadixArk/Qwen3.8-27B-NVFP4
-SERVED_MODEL_NAME=qwen3.8
+SERVED_MODEL_NAME=ai-core
 HTTP_PORT=30000
 MEM_FRACTION_STATIC=0.80
 USE_SGLANG_DEFAULTS=1
@@ -152,7 +152,7 @@ For a host-local Hermes Agent, copy the **Hermes Agent on one DGX Spark**
 assignments from `.env.example` into `.env`, uncomment them, and set your
 private `API_KEY`. Run `./install.sh && ./run.sh`. In `hermes model`, select
 a custom endpoint, enter `http://127.0.0.1:30000/v1`, the same API key, and
-model name `custom`. Set the client temperature to 0 for greedy tool calls.
+model name `ai-core`. Set the client temperature to 0 for greedy tool calls.
 
 The profile uses NVIDIA CDI (`GPU_DEVICE=nvidia.com/gpu=all`), reserves a
 0.50 static memory fraction on a shared Spark, and configures a 262144-token
@@ -172,7 +172,7 @@ parsers, FP8 draft-model quantization, and language-model-only mode:
 API_KEY=replace-with-a-private-token
 BASE_IMAGE=lmsysorg/sglang:dev-cu13
 MODEL_PATH=RadixArk/Muse-Glimmer-NVFP4
-SERVED_MODEL_NAME=muse-glimmer
+SERVED_MODEL_NAME=ai-core
 MEM_FRACTION_STATIC=0.38
 USE_SGLANG_DEFAULTS=1
 REASONING_PARSER=muse
@@ -270,7 +270,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer ${API_KEY}" \
   -d '{
-    "model": "qwen3.6",
+    "model": "ai-core",
     "messages": [
       {"role": "user", "content": "Bonjour"}
     ]
